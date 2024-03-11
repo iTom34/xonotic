@@ -6,7 +6,7 @@ services:
     image: itom34/xonotic:latest
     container_name: xonotic
     volumes:
-      - ./server.cfg:/root/.xonotic/data/server.cfg
+      - ./xonotic/:/root/.xonotic/
     ports:
       - 26000:26000/udp
       - 26000:26000/tcp
