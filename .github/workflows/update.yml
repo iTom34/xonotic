@@ -1,0 +1,86 @@
+name: Check and build new Xonotic version
+
+on:
+  schedule:
+    - cron: "0 4 * * 1" # Mondays 04:00 UTC, before Diun's Monday scan on the servers
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Rebuild and push the current version (e.g. for a fresh Ubuntu base)"
+        type: boolean
+        default: false
+  # Image changes: build + test only, nothing is pushed
+  pull_request:
+    paths: [Dockerfile, .dockerignore, build.sh, test.sh, .github/workflows/update.yml]
+  push:
+    branches-ignore: [master]
+    paths: [Dockerfile, .dockerignore, build.sh, test.sh, .github/workflows/update.yml]
+
+concurrency:
+  group: xonotic-build
+  cancel-in-progress: false
+
+jobs:
+  check-and-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # needed to commit the version bump
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Decide what to build
+        id: plan
+        run: |
+          CURRENT=$(cat VERSION)
+          # Newest release zip listed on the download server
+          LATEST=$(curl -fsS https://dl.xonotic.org/ \
+            | grep -oE 'xonotic-[0-9]+\.[0-9]+\.[0-9]+\.zip' | sed 's/^xonotic-//; s/\.zip$//' \
+            | sort -uV | tail -1)
+          if ! [[ "$LATEST" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Could not read the latest version from dl.xonotic.org: '$LATEST'"
+            exit 1
+          fi
+          case "${{ github.event_name }}" in
+            pull_request|push)
+              VERSION=$CURRENT; PUSH=false ;;
+            *)
+              if [ "$LATEST" != "$CURRENT" ]; then
+                VERSION=$LATEST; PUSH=true
+                echo "::notice::New Xonotic version $LATEST (current $CURRENT)"
+              elif [ "${{ inputs.force }}" = "true" ]; then
+                VERSION=$CURRENT; PUSH=true
+              else
+                echo "Already up to date: $CURRENT"; VERSION=""; PUSH=false
+              fi ;;
+          esac
+          BUMP=false
+          if [ -n "$VERSION" ] && [ "$VERSION" != "$CURRENT" ]; then BUMP=true; fi
+          {
+            echo "version=$VERSION"
+            echo "push=$PUSH"
+            echo "bump=$BUMP"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Docker Hub
+        if: steps.plan.outputs.push == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Download, verify checksum, build, smoke-test, and push only if the test passed
+      - name: Build, test and push
+        if: steps.plan.outputs.version != ''
+        run: ./build.sh ${{ steps.plan.outputs.push == 'true' && '--push' || '' }} "${{ steps.plan.outputs.version }}"
+
+      - name: Commit version bump
+        if: steps.plan.outputs.bump == 'true'
+        run: |
+          echo "${{ steps.plan.outputs.version }}" > VERSION
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add VERSION
+          git commit -m "chore: bump Xonotic to ${{ steps.plan.outputs.version }}"
+          git push
