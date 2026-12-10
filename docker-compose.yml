@@ -1,13 +1,10 @@
----
-version: "2"
 services:
   xonotic:
-    #build: .
     image: itom34/xonotic:latest
     container_name: xonotic
     volumes:
+      # server.cfg goes in ./xonotic/data/ (see server.cfg.example)
       - ./xonotic/:/root/.xonotic/
     ports:
       - 26000:26000/udp
-      - 26000:26000/tcp
     restart: unless-stopped
